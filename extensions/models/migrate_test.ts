@@ -1158,3 +1158,46 @@ Deno.test("skills expose declared names and folded descriptions", async () => {
     assertEquals(output.outputs[0].agentsMd.includes("security-review: `.claude/skills/folder/SKILL.md` — Review changes for security bugs."), true);
   } finally { await Deno.remove(dir, { recursive: true }); }
 });
+
+Deno.test("saved scan refuses writing through a substituted directory symlink", async () => {
+  const dir = await Deno.makeTempDir();
+  const outside = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/sub`);
+    await Deno.writeTextFile(`${dir}/sub/CLAUDE.md`, "# Sub\n");
+    await Deno.writeTextFile(`${outside}/AGENTS.md`, "Do not replace\n");
+    const { ctx } = mockContext(dir);
+    await model.methods.scan.execute({}, ctx);
+    await Deno.rename(`${dir}/sub`, `${dir}/original`);
+    await Deno.symlink(outside, `${dir}/sub`);
+    await assertRejects(() => model.methods.generate.execute({ writeToDisk: true, overwrite: true }, ctx), Error, "symlink");
+    assertEquals(await Deno.readTextFile(`${outside}/AGENTS.md`), "Do not replace\n");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(outside, { recursive: true });
+  }
+});
+
+Deno.test("scan excludes settings environment secrets from stored resources", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude`);
+    await Deno.writeTextFile(`${dir}/.claude/settings.local.json`, JSON.stringify({ env: { TOKEN: "sensitive-value" }, permissions: { deny: ["Bash(rm:*)"] }, hooks: { PreToolUse: [{ hooks: [{ command: "private-secret" }] }] } }));
+    const { ctx, written } = mockContext(dir);
+    await model.methods.migrate.execute({}, ctx);
+    assertEquals(JSON.stringify(written.get("scan")).includes("sensitive-value"), false);
+    assertEquals(JSON.stringify(written.get("scan")).includes("private-secret"), false);
+    assertEquals(JSON.stringify(written.get("output")).includes("Bash(rm:*)"), true);
+    assertEquals(JSON.stringify(written.get("output")).includes("settings.local.json"), true);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+Deno.test("scan reports malformed settings instead of silently losing guardrails", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude`);
+    await Deno.writeTextFile(`${dir}/.claude/settings.json`, "{broken");
+    const { ctx } = mockContext(dir);
+    await assertRejects(() => model.methods.scan.execute({}, ctx), Error, "Cannot parse settings");
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});

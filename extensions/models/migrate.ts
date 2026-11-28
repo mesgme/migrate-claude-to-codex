@@ -24,6 +24,7 @@ const ClaudeFileSchema = z.object({
   path: z.string(),
   relativePath: z.string(),
   content: z.string(),
+  contentOmitted: z.boolean().optional(),
   type: z.enum([
     "claude_md",
     "settings",
@@ -347,8 +348,9 @@ function reassembleSections(sections: MarkdownSection[]): string {
 async function readFileIfExists(path: string): Promise<string | null> {
   try {
     return await Deno.readTextFile(path);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
   }
 }
 
@@ -380,7 +382,13 @@ async function collectDir(
     if (type === "command" && !entry.name.endsWith(".md")) continue;
     const relativePath = fullPath.replace(repoPath + "/", "");
     if (type === "hook") {
-      files.push({ path: fullPath, relativePath, content: "", type });
+      files.push({
+        path: fullPath,
+        relativePath,
+        content: "",
+        contentOmitted: true,
+        type,
+      });
       continue;
     }
     const info = await Deno.stat(fullPath);
@@ -446,6 +454,26 @@ export async function walkForClaudeMd(
   return results;
 }
 
+function redactSettings(content: string, path: string): string {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new Error(`Cannot parse settings: ${path}`);
+  }
+  const permissions = parsed.permissions as Record<string, unknown> | undefined;
+  const hooks = parsed.hooks as Record<string, unknown> | undefined;
+  return JSON.stringify({
+    permissions: {
+      allow: Array.isArray(permissions?.allow) ? permissions.allow : [],
+      deny: Array.isArray(permissions?.deny) ? permissions.deny : [],
+    },
+    hooks: hooks && typeof hooks === "object" && Object.keys(hooks).length
+      ? { configured: true }
+      : {},
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Scanner
 // ---------------------------------------------------------------------------
@@ -485,7 +513,7 @@ async function scanRepo(repoPath: string): Promise<ScanResult> {
     files.push({
       path: `${repoPath}/.claude/settings.json`,
       relativePath: ".claude/settings.json",
-      content: settings,
+      content: redactSettings(settings, ".claude/settings.json"),
       type: "settings",
     });
   }
@@ -498,7 +526,7 @@ async function scanRepo(repoPath: string): Promise<ScanResult> {
     files.push({
       path: `${repoPath}/.claude/settings.local.json`,
       relativePath: ".claude/settings.local.json",
-      content: localSettings,
+      content: redactSettings(localSettings, ".claude/settings.local.json"),
       type: "settings",
     });
   }
@@ -565,7 +593,7 @@ function extractGuardrails(files: ClaudeFile[]): string[] {
         rules.push(`Do not run: ${denied.join(", ")}`);
       }
     } catch {
-      // malformed settings — skip
+      throw new Error(`Cannot parse saved settings: ${f.relativePath}`);
     }
   }
 
@@ -717,6 +745,22 @@ async function writeOutputs(
   {
     const existing: string[] = [];
     for (const entry of outputs) {
+      const components = entry.relativePath.split("/");
+      if (
+        components.some((part) => part === ".." || part === "" || part === ".")
+      ) {
+        throw new Error(`Invalid output path: ${entry.relativePath}`);
+      }
+      let parent = repoPath;
+      for (const component of components.slice(0, -1)) {
+        parent += `/${component}`;
+        const info = await Deno.lstat(parent);
+        if (info.isSymlink || !info.isDirectory) {
+          throw new Error(
+            `Refusing output through symlink or non-directory: ${parent}`,
+          );
+        }
+      }
       try {
         const info = await Deno.lstat(`${repoPath}/${entry.relativePath}`);
         if (info.isSymlink || !info.isFile) {
