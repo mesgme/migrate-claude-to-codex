@@ -9,21 +9,40 @@ scanning, and negative-to-positive rule rewrites.
 
 ```bash
 # Add the model to your swamp project
-swamp model create migrate --type @mesgme/migrate-claude-to-codex \
-  --set repoPath=/path/to/target/repo
+swamp behavior create @mesgme/migrate-claude-to-codex migrate \
+  --global-arg repoPath=/path/to/target/repo
 
 # Scan for Claude Code configuration
-swamp model method run migrate scan
+swamp behavior run migrate scan
 
 # Generate AGENTS.md (dry run)
-swamp model method run migrate generate
+swamp behavior run migrate generate
 
 # Generate and write AGENTS.md to disk
-swamp model method run migrate generate --set writeToDisk=true
+swamp behavior run migrate generate --input writeToDisk=true
 
 # Or do both in one step
-swamp model method run migrate migrate --set writeToDisk=true
+swamp behavior run migrate migrate --input writeToDisk=true
 ```
+
+Writes refuse to replace any existing `AGENTS.md` unless `overwrite=true` is
+explicitly supplied. The dry run returns generated content in the output data.
+`.swamp.yaml` changes are suggested in the output but are never written.
+
+Skills and hooks need review: the generated root `AGENTS.md` lists discovered
+nested skills, tells the agent when to read them, and lists hook configuration
+and scripts. It does not install skills, execute hooks, or recreate automatic
+hook enforcement. Review and migrate those
+guardrails separately before relying on them. Claude permission rules are
+advisory; configure Codex permissions independently.
+
+The scan resource stores instruction and skill content and the allow/ask/deny
+permission rules, so treat it as sensitive. Other settings, such as environment
+variables and hook command contents, are not retained. Hook scan entries carry
+`contentOmitted: true`; their contents are not read. Writes check all targets
+before starting, but a later I/O failure can still leave a partial set of files.
+Avoid modifying the target directory concurrently: these checks cannot prevent
+a directory from being replaced between checking and writing.
 
 ## Features
 
