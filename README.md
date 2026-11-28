@@ -1,15 +1,22 @@
-# @mesgme/migrate-claude-to-codex
+# @puddleworks/migrate-claude-to-codex
 
 A swamp extension that scans a repo's Claude Code configuration (CLAUDE.md,
 .claude/settings.json, commands, skills) and generates equivalent Codex
 AGENTS.md files. Handles swamp-managed sections, recursive subdirectory
 scanning, and negative-to-positive rule rewrites.
 
+## Moving from @mesgme
+
+This package uses the behavior type `@puddleworks/migrate-claude-to-codex`.
+Existing `@mesgme/migrate-claude-to-codex` behavior instances keep their old
+type: create a new instance with the same `repoPath` and run a fresh scan.
+The old package remains installable after deprecation.
+
 ## Usage
 
 ```bash
 # Add the model to your swamp project
-swamp behavior create @mesgme/migrate-claude-to-codex migrate \
+swamp behavior create @puddleworks/migrate-claude-to-codex migrate \
   --global-arg repoPath=/path/to/target/repo
 
 # Scan for Claude Code configuration

@@ -1,5 +1,5 @@
 /**
- * @mesgme/migrate-claude-to-codex — scan Claude Code config and generate AGENTS.md.
+ * @puddleworks/migrate-claude-to-codex — scan Claude Code config and generate AGENTS.md.
  *
  * Reads a repo's Claude Code configuration (CLAUDE.md, .claude/settings.json,
  * .claude/commands/, .claude/skills/) and produces an equivalent AGENTS.md
@@ -882,7 +882,7 @@ function generateOutputs(scan: ScanResult): {
 // ---------------------------------------------------------------------------
 
 export const model = {
-  type: "@mesgme/migrate-claude-to-codex" as const,
+  type: "@puddleworks/migrate-claude-to-codex" as const,
   version: "2026.11.28.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [{

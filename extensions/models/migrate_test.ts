@@ -13,8 +13,8 @@ import {
 } from "./migrate.ts";
 import type { MarkdownSection } from "./migrate.ts";
 
-Deno.test("model type is @mesgme/migrate-claude-to-codex", () => {
-  assertEquals(model.type, "@mesgme/migrate-claude-to-codex");
+Deno.test("model type is @puddleworks/migrate-claude-to-codex", () => {
+  assertEquals(model.type, "@puddleworks/migrate-claude-to-codex");
 });
 
 Deno.test("model has scan and generate methods", () => {
