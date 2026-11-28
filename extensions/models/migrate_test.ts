@@ -1004,3 +1004,157 @@ Deno.test("generate keeps commands without frontmatter unchanged", async () => {
     await Deno.remove(tmpDir, { recursive: true });
   }
 });
+
+Deno.test("migration identifies nested skills and hooks without treating hooks as enforced", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude/skills/review`, { recursive: true });
+    await Deno.mkdir(`${dir}/.claude/hooks`, { recursive: true });
+    await Deno.writeTextFile(
+      `${dir}/.claude/skills/review/SKILL.md`,
+      "---\nname: review\ndescription: Review changes\n---\nCheck correctness.\n",
+    );
+    await Deno.writeTextFile(
+      `${dir}/.claude/hooks/check.sh`,
+      "#!/bin/sh\necho check\n",
+    );
+    await Deno.writeTextFile(
+      `${dir}/.claude/settings.json`,
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [{
+            hooks: [{ type: "command", command: ".claude/hooks/check.sh" }],
+          }],
+        },
+      }),
+    );
+    const { ctx, written } = mockContext(dir);
+    await model.methods.migrate.execute({}, ctx);
+    const scan = written.get("scan") as {
+      files: Array<{ relativePath: string }>;
+    };
+    assertEquals(
+      scan.files.some((f) =>
+        f.relativePath === ".claude/skills/review/SKILL.md"
+      ),
+      true,
+    );
+    assertEquals(
+      scan.files.some((f) => f.relativePath === ".claude/hooks/check.sh"),
+      true,
+    );
+    const output = written.get("output") as {
+      outputs: Array<{ agentsMd: string }>;
+    };
+    const content = output.outputs[0].agentsMd;
+    assertEquals(content.includes(".claude/skills/review/SKILL.md"), true);
+    assertEquals(
+      content.includes("hooks are not automatically enforced"),
+      true,
+    );
+    assertEquals(content.includes(".claude/hooks/check.sh"), true);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("writes refuse existing AGENTS.md before writing anything and leave swamp config alone", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/sub`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/CLAUDE.md`, "# Root\n");
+    await Deno.writeTextFile(`${dir}/sub/CLAUDE.md`, "# Sub\n");
+    await Deno.writeTextFile(`${dir}/sub/AGENTS.md`, "Keep me\n");
+    await Deno.writeTextFile(`${dir}/.swamp.yaml`, "tools:\n  - claude\n");
+    const { ctx } = mockContext(dir);
+    await assertRejects(
+      () => model.methods.migrate.execute({ writeToDisk: true }, ctx),
+      Error,
+      "AGENTS.md",
+    );
+    assertEquals(await Deno.readTextFile(`${dir}/sub/AGENTS.md`), "Keep me\n");
+    await assertRejects(
+      () => Deno.stat(`${dir}/AGENTS.md`),
+      Deno.errors.NotFound,
+    );
+    assertEquals(
+      await Deno.readTextFile(`${dir}/.swamp.yaml`),
+      "tools:\n  - claude\n",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("explicit overwrite replaces instructions without modifying swamp configuration", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/CLAUDE.md`, "# Project\n");
+    await Deno.writeTextFile(`${dir}/AGENTS.md`, "Old instructions\n");
+    await Deno.writeTextFile(`${dir}/.swamp.yaml`, "tools:\n  - claude\n");
+    const { ctx } = mockContext(dir);
+    await model.methods.migrate.execute(
+      { writeToDisk: true, overwrite: true },
+      ctx,
+    );
+    assertEquals(
+      (await Deno.readTextFile(`${dir}/AGENTS.md`)).includes("# Project"),
+      true,
+    );
+    assertEquals(
+      await Deno.readTextFile(`${dir}/.swamp.yaml`),
+      "tools:\n  - claude\n",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("generate rejects a scan from another repository when writing", async () => {
+  const first = await Deno.makeTempDir();
+  const second = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${first}/CLAUDE.md`, "# First\n");
+    const { ctx } = mockContext(first);
+    await model.methods.scan.execute({}, ctx);
+    ctx.globalArgs.repoPath = second;
+    await assertRejects(() => model.methods.generate.execute({ writeToDisk: true, overwrite: true }, ctx), Error, "different repository");
+    await assertRejects(() => Deno.stat(`${second}/AGENTS.md`), Deno.errors.NotFound);
+  } finally {
+    await Deno.remove(first, { recursive: true });
+    await Deno.remove(second, { recursive: true });
+  }
+});
+
+Deno.test("skill descriptions and command invocation rules are included without hook contents", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude/skills/review`, { recursive: true });
+    await Deno.mkdir(`${dir}/.claude/commands/admin`, { recursive: true });
+    await Deno.mkdir(`${dir}/.claude/hooks`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.claude/skills/review/SKILL.md`, "---\nname: review\ndescription: Review changes for bugs\n---\nInspect changes.\n");
+    await Deno.writeTextFile(`${dir}/.claude/commands/admin/delete.md`, "Delete the deployment.\n");
+    await Deno.writeTextFile(`${dir}/.claude/hooks/check.sh`, "private-hook-content");
+    const { ctx, written } = mockContext(dir);
+    await model.methods.migrate.execute({}, ctx);
+    const scan = written.get("scan") as { files: Array<{ type: string; content: string }> };
+    assertEquals(scan.files.find((f) => f.type === "hook")?.content, "");
+    const output = written.get("output") as { outputs: Array<{ agentsMd: string }> };
+    const content = output.outputs[0].agentsMd;
+    assertEquals(content.includes("Review changes for bugs"), true);
+    assertEquals(content.includes("user explicitly requests"), true);
+    assertEquals(content.includes("private-hook-content"), false);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+Deno.test("skills expose declared names and folded descriptions", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude/skills/folder`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.claude/skills/folder/SKILL.md`, "---\nname: security-review\ndescription: >\n  Review changes for\n  security bugs.\n---\nInspect changes.\n");
+    const { ctx, written } = mockContext(dir);
+    await model.methods.migrate.execute({}, ctx);
+    const output = written.get("output") as { outputs: Array<{ agentsMd: string }> };
+    assertEquals(output.outputs[0].agentsMd.includes("security-review: `.claude/skills/folder/SKILL.md` — Review changes for security bugs."), true);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});

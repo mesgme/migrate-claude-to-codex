@@ -8,6 +8,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { parse as parseYaml } from "npm:yaml@2.9.1";
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -357,18 +358,37 @@ async function collectDir(
   repoPath: string,
 ): Promise<ClaudeFile[]> {
   const files: ClaudeFile[] = [];
+  let entries: Deno.DirEntry[];
   try {
-    for await (const entry of Deno.readDir(dirPath)) {
-      if (!entry.isFile) continue;
-      const fullPath = `${dirPath}/${entry.name}`;
-      const content = await readFileIfExists(fullPath);
-      if (content !== null) {
-        const relativePath = fullPath.replace(repoPath + "/", "");
-        files.push({ path: fullPath, relativePath, content, type });
+    entries = [];
+    for await (const entry of Deno.readDir(dirPath)) entries.push(entry);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return files;
+    throw error;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const fullPath = `${dirPath}/${entry.name}`;
+    if (entry.isDirectory) {
+      if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith(".")) {
+        files.push(...await collectDir(fullPath, type, repoPath));
       }
+      continue;
     }
-  } catch {
-    // directory doesn't exist — that's fine
+    if (!entry.isFile) continue;
+    if (type === "skill" && entry.name !== "SKILL.md") continue;
+    if (type === "command" && !entry.name.endsWith(".md")) continue;
+    const relativePath = fullPath.replace(repoPath + "/", "");
+    if (type === "hook") {
+      files.push({ path: fullPath, relativePath, content: "", type });
+      continue;
+    }
+    const info = await Deno.stat(fullPath);
+    if (info.size > 1024 * 1024) {
+      throw new Error(`Configuration file too large: ${relativePath}`);
+    }
+    const content = await Deno.readTextFile(fullPath);
+    files.push({ path: fullPath, relativePath, content, type });
   }
   return files;
 }
@@ -499,6 +519,10 @@ async function scanRepo(repoPath: string): Promise<ScanResult> {
   );
   files.push(...skills);
 
+  files.push(
+    ...await collectDir(`${repoPath}/.claude/hooks`, "hook", repoPath),
+  );
+
   // Phase B: .swamp.yaml detection
   const swampConfig = await readFileIfExists(`${repoPath}/.swamp.yaml`);
   if (swampConfig !== null) {
@@ -530,7 +554,11 @@ function extractGuardrails(files: ClaudeFile[]): string[] {
       const parsed = JSON.parse(f.content);
       const allowed = parsed.permissions?.allow ?? [];
       if (allowed.length > 0) {
-        rules.push(`Safe to run without confirmation: ${allowed.join(", ")}`);
+        rules.push(
+          `Claude allowed (review Codex permissions separately): ${
+            allowed.join(", ")
+          }`,
+        );
       }
       const denied = parsed.permissions?.deny ?? [];
       if (denied.length > 0) {
@@ -616,11 +644,110 @@ function generateAgentsMdForFile(
   if (workflows.length > 0) {
     parts.push("## Workflows");
     parts.push("");
+    parts.push(
+      "Run these only when the user explicitly requests the corresponding command:",
+    );
+    parts.push("");
     const workflowContent = workflows.join("\n").replace(/^# /gm, "## ");
     parts.push(workflowContent);
   }
 
+  const skills = files.filter((f) =>
+    f.type === "skill" && f.relativePath.endsWith("/SKILL.md")
+  );
+  if (skills.length) {
+    parts.push(
+      "## Project skills",
+      "",
+      "When a user asks for a listed skill or its description applies, read and follow its SKILL.md and resolve supporting files relative to it:",
+      "",
+    );
+    for (const skill of skills) {
+      const frontmatter = skill.content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      let name = skill.relativePath.split("/").at(-2) ?? "skill";
+      let description = "";
+      if (frontmatter) {
+        try {
+          const metadata = parseYaml(frontmatter[1]);
+          if (typeof metadata?.name === "string") name = metadata.name;
+          if (typeof metadata?.description === "string") {
+            description = metadata.description.replace(/\s+/g, " ").trim();
+          }
+        } catch {
+          // Keep the source path discoverable even when its metadata is invalid.
+        }
+      }
+      parts.push(
+        `- ${name}: \`${skill.relativePath}\`${
+          description ? ` — ${description}` : ""
+        }`,
+      );
+    }
+    parts.push("");
+  }
+  const hooks = files.filter((f) => f.type === "hook");
+  const settingsWithHooks = files.filter((f) => {
+    if (f.type !== "settings") return false;
+    try {
+      return Object.keys(JSON.parse(f.content).hooks ?? {}).length > 0;
+    } catch {
+      return false;
+    }
+  });
+  if (hooks.length || settingsWithHooks.length) {
+    parts.push(
+      "## Hook migration",
+      "",
+      "Claude hooks are not automatically enforced by this file. Review the following configuration and scripts and recreate their guardrails in the target environment:",
+      "",
+    );
+    for (const file of [...settingsWithHooks, ...hooks]) {
+      parts.push(`- \`${file.relativePath}\``);
+    }
+    parts.push("");
+  }
   return parts.join("\n");
+}
+
+async function writeOutputs(
+  repoPath: string,
+  outputs: Array<{ relativePath: string; agentsMd: string }>,
+  overwrite: boolean,
+) {
+  {
+    const existing: string[] = [];
+    for (const entry of outputs) {
+      try {
+        const info = await Deno.lstat(`${repoPath}/${entry.relativePath}`);
+        if (info.isSymlink || !info.isFile) {
+          throw new Error(
+            `Refusing to replace non-file output: ${entry.relativePath}`,
+          );
+        }
+        existing.push(entry.relativePath);
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+    }
+    if (!overwrite && existing.length) {
+      throw new Error(
+        `Refusing to overwrite existing AGENTS.md files: ${
+          existing.join(", ")
+        }. Set overwrite=true to replace them.`,
+      );
+    }
+  }
+  for (const entry of outputs) {
+    const dir = entry.relativePath.replace(/\/[^/]+$/, "");
+    if (dir !== entry.relativePath) {
+      await Deno.mkdir(`${repoPath}/${dir}`, { recursive: true });
+    }
+    await Deno.writeTextFile(
+      `${repoPath}/${entry.relativePath}`,
+      entry.agentsMd,
+      overwrite ? {} : { createNew: true },
+    );
+  }
 }
 
 function generateOutputs(scan: ScanResult): {
@@ -637,6 +764,10 @@ function generateOutputs(scan: ScanResult): {
     if (!groupedByDir.has(dir)) groupedByDir.set(dir, []);
     groupedByDir.get(dir)!.push(f);
   }
+
+  if (
+    !groupedByDir.has("") && scan.files.some((f) => f.type !== "swamp_config")
+  ) groupedByDir.set("", []);
 
   for (const [dir, dirFiles] of groupedByDir) {
     const allInstructions: string[] = [];
@@ -716,8 +847,13 @@ function generateOutputs(scan: ScanResult): {
 
 export const model = {
   type: "@mesgme/migrate-claude-to-codex" as const,
-  version: "2026.09.10.2",
+  version: "2026.11.28.1",
   globalArguments: GlobalArgsSchema,
+  upgrades: [{
+    toVersion: "2026.11.28.1",
+    description: "No global argument schema changes",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   resources: {
     scan: {
       description:
@@ -762,9 +898,10 @@ export const model = {
         "Requires a scan resource to exist (run the scan method first).",
       arguments: z.object({
         writeToDisk: z.boolean().optional(),
+        overwrite: z.boolean().optional(),
       }),
       execute: async (
-        args: { writeToDisk?: boolean },
+        args: { writeToDisk?: boolean; overwrite?: boolean },
         context: MethodContext,
       ) => {
         context.logger.info("Generating AGENTS.md from scan data");
@@ -781,35 +918,19 @@ export const model = {
         });
 
         if (args.writeToDisk) {
-          for (const entry of outputs) {
-            const dir = entry.relativePath.replace(/\/[^/]+$/, "");
-            if (dir !== entry.relativePath) {
-              await Deno.mkdir(`${context.globalArgs.repoPath}/${dir}`, {
-                recursive: true,
-              });
-            }
-            const outPath =
-              `${context.globalArgs.repoPath}/${entry.relativePath}`;
-            await Deno.writeTextFile(outPath, entry.agentsMd);
+          if (
+            await Deno.realPath(scan.repoPath) !==
+              await Deno.realPath(context.globalArgs.repoPath)
+          ) {
+            throw new Error(
+              "The saved scan belongs to a different repository; scan again before writing.",
+            );
           }
-
-          if (swampConfigUpdate) {
-            const swampFile = scan.files.find((f) => f.type === "swamp_config");
-            if (swampFile) {
-              let updatedContent = swampFile.content;
-              const toolsLine = `tools:\n${
-                swampConfigUpdate.tools.map((t) => `  - ${t}`).join("\n")
-              }`;
-              updatedContent = updatedContent.replace(
-                /tools:\s*\n(?:\s+-\s+\S+\n?)*/,
-                toolsLine + "\n",
-              );
-              await Deno.writeTextFile(
-                `${context.globalArgs.repoPath}/.swamp.yaml`,
-                updatedContent,
-              );
-            }
-          }
+          await writeOutputs(
+            context.globalArgs.repoPath,
+            outputs,
+            args.overwrite === true,
+          );
         }
 
         const output = {
@@ -832,9 +953,10 @@ export const model = {
         "Scans the target repo and generates AGENTS.md.",
       arguments: z.object({
         writeToDisk: z.boolean().optional(),
+        overwrite: z.boolean().optional(),
       }),
       execute: async (
-        args: { writeToDisk?: boolean },
+        args: { writeToDisk?: boolean; overwrite?: boolean },
         context: MethodContext,
       ) => {
         context.logger.info("Migrating {repoPath}", {
@@ -856,37 +978,11 @@ export const model = {
         });
 
         if (args.writeToDisk) {
-          for (const entry of outputs) {
-            const dir = entry.relativePath.replace(/\/[^/]+$/, "");
-            if (dir !== entry.relativePath) {
-              await Deno.mkdir(`${context.globalArgs.repoPath}/${dir}`, {
-                recursive: true,
-              });
-            }
-            const outPath =
-              `${context.globalArgs.repoPath}/${entry.relativePath}`;
-            await Deno.writeTextFile(outPath, entry.agentsMd);
-          }
-
-          if (swampConfigUpdate) {
-            const swampFile = scanResult.files.find((f) =>
-              f.type === "swamp_config"
-            );
-            if (swampFile) {
-              let updatedContent = swampFile.content;
-              const toolsLine = `tools:\n${
-                swampConfigUpdate.tools.map((t) => `  - ${t}`).join("\n")
-              }`;
-              updatedContent = updatedContent.replace(
-                /tools:\s*\n(?:\s+-\s+\S+\n?)*/,
-                toolsLine + "\n",
-              );
-              await Deno.writeTextFile(
-                `${context.globalArgs.repoPath}/.swamp.yaml`,
-                updatedContent,
-              );
-            }
-          }
+          await writeOutputs(
+            context.globalArgs.repoPath,
+            outputs,
+            args.overwrite === true,
+          );
         }
 
         const output = {
