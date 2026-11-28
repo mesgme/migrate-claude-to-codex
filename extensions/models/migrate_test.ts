@@ -1201,3 +1201,33 @@ Deno.test("scan reports malformed settings instead of silently losing guardrails
     await assertRejects(() => model.methods.scan.execute({}, ctx), Error, "Cannot parse settings");
   } finally { await Deno.remove(dir, { recursive: true }); }
 });
+
+Deno.test("scan preserves permission approval rules as guidance", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.claude`);
+    await Deno.writeTextFile(`${dir}/.claude/settings.json`, JSON.stringify({ permissions: { ask: ["Bash(git push:*)"] } }));
+    const { ctx, written } = mockContext(dir);
+    await model.methods.migrate.execute({}, ctx);
+    const output = written.get("output") as { outputs: Array<{ agentsMd: string }> };
+    assertEquals(output.outputs[0].agentsMd.includes("Ask for approval: Bash(git push:*)"), true);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+});
+
+Deno.test({
+  name: "scan reports unreadable instruction directories",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.mkdir(`${dir}/blocked`);
+      await Deno.chmod(`${dir}/blocked`, 0);
+      try { for await (const _entry of Deno.readDir(`${dir}/blocked`)) {} return; }
+      catch (error) { if (!(error instanceof Deno.errors.PermissionDenied)) throw error; }
+      await assertRejects(() => walkForClaudeMd(dir), Deno.errors.PermissionDenied);
+    } finally {
+      await Deno.chmod(`${dir}/blocked`, 0o700);
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
+});

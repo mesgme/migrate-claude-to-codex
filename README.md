@@ -36,11 +36,13 @@ hook enforcement. Review and migrate those
 guardrails separately before relying on them. Claude permission rules are
 advisory; configure Codex permissions independently.
 
-The scan resource stores instruction and skill content and the allow/deny
+The scan resource stores instruction and skill content and the allow/ask/deny
 permission rules, so treat it as sensitive. Other settings, such as environment
 variables and hook command contents, are not retained. Hook scan entries carry
 `contentOmitted: true`; their contents are not read. Writes check all targets
 before starting, but a later I/O failure can still leave a partial set of files.
+Avoid modifying the target directory concurrently: these checks cannot prevent
+a directory from being replaced between checking and writing.
 
 ## Features
 

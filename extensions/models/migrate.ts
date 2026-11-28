@@ -424,29 +424,18 @@ export async function walkForClaudeMd(
   const results: Array<{ relativePath: string; content: string }> = [];
 
   async function walk(dir: string, relPrefix: string) {
-    try {
-      for await (const entry of Deno.readDir(dir)) {
-        if (entry.isFile && entry.name === "CLAUDE.md") {
-          const fullPath = `${dir}/${entry.name}`;
-          const content = await readFileIfExists(fullPath);
-          if (content !== null) {
-            const relPath = relPrefix
-              ? `${relPrefix}/${entry.name}`
-              : entry.name;
-            results.push({ relativePath: relPath, content });
-          }
-        } else if (entry.isDirectory) {
-          if (SKIP_DIRS.has(entry.name)) continue;
-          if (entry.name.startsWith(".") && entry.name !== ".claude") continue;
-          const subDir = `${dir}/${entry.name}`;
-          const subPrefix = relPrefix
-            ? `${relPrefix}/${entry.name}`
-            : entry.name;
-          await walk(subDir, subPrefix);
-        }
+    for await (const entry of Deno.readDir(dir)) {
+      if (entry.isFile && entry.name === "CLAUDE.md") {
+        const fullPath = `${dir}/${entry.name}`;
+        const content = await Deno.readTextFile(fullPath);
+        const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        results.push({ relativePath: relPath, content });
+      } else if (entry.isDirectory) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        if (entry.name.startsWith(".") && entry.name !== ".claude") continue;
+        const subPrefix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        await walk(`${dir}/${entry.name}`, subPrefix);
       }
-    } catch {
-      // directory unreadable — skip
     }
   }
 
@@ -466,6 +455,7 @@ function redactSettings(content: string, path: string): string {
   return JSON.stringify({
     permissions: {
       allow: Array.isArray(permissions?.allow) ? permissions.allow : [],
+      ask: Array.isArray(permissions?.ask) ? permissions.ask : [],
       deny: Array.isArray(permissions?.deny) ? permissions.deny : [],
     },
     hooks: hooks && typeof hooks === "object" && Object.keys(hooks).length
@@ -588,6 +578,8 @@ function extractGuardrails(files: ClaudeFile[]): string[] {
           }`,
         );
       }
+      const ask = parsed.permissions?.ask ?? [];
+      if (ask.length > 0) rules.push(`Ask for approval: ${ask.join(", ")}`);
       const denied = parsed.permissions?.deny ?? [];
       if (denied.length > 0) {
         rules.push(`Do not run: ${denied.join(", ")}`);
