@@ -57,8 +57,9 @@ In puddlerouter, say “preview Claude to Codex migration” or “preview AGENT
 from Claude configuration” from the project directory. After you confirm, it
 shows generated paths and contents without writing project instruction files.
 The router asks for confirmation because the extension also has methods that
-can write. The target is the working directory when the confirmed recipe runs;
-keep it unchanged between the request and confirmation.
+can write. The router binds the preview to the working directory at the request; if it
+changes before confirmation, the recipe refuses to run. This recipe requires
+a version of `@puddleworks/recipes` that supports `bindCwd` and `each.all`.
 
 ## Features
 
