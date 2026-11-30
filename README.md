@@ -51,6 +51,16 @@ before starting, but a later I/O failure can still leave a partial set of files.
 Avoid modifying the target directory concurrently: these checks cannot prevent
 a directory from being replaced between checking and writing.
 
+## Router recipe
+
+In puddlerouter, say “preview Claude to Codex migration” or “preview AGENTS.md
+from Claude configuration” from the project directory. After you confirm, it
+shows generated paths and contents without writing project instruction files.
+The router asks for confirmation because the extension also has methods that
+can write. The router binds the preview to the working directory at the request; if it
+changes before confirmation, the recipe refuses to run. This recipe requires
+`@puddleworks/recipes` version 2026.11.30.1 or later.
+
 ## Features
 
 - **Section-aware parsing**: Splits CLAUDE.md into heading-based sections,

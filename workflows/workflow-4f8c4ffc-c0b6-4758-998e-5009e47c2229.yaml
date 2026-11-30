@@ -1,0 +1,18 @@
+id: 4f8c4ffc-c0b6-4758-998e-5009e47c2229
+name: "@puddleworks/migrate-claude-to-codex-preview"
+description: Preview AGENTS.md for the current working directory.
+version: 1
+tags:
+  maxReruns: "3"
+  maxWallClock: "1m"
+  puddlerouterRecipe: '{"id":"claude-to-codex-preview","extension":"@puddleworks/migrate-claude-to-codex","pattern":"^(?:preview claude to codex migration|preview agents\\.md from claude configuration)[?.!]?$","dataName":"output","inputs":{},"each":{"path":"outputs","line":"{relativePath}:\n{agentsMd}","all":true},"template":"Generated instruction preview:\n{lines}","empty":"No Claude Code configuration found.","source":{"url":"http://127.0.0.1:3002/requests/5803a422-013c-4ac3-88e9-261d2d27c9a4","version":2},"bindCwd":true}'
+jobs:
+  - name: main
+    steps:
+      - name: preview
+        task:
+          type: model_method
+          modelIdOrName: migration-preview
+          methodName: migrate
+          inputs:
+            repoPath: "."
