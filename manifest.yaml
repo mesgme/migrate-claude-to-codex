@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@puddleworks/migrate-claude-to-codex"
-version: "2026.11.28.1"
+version: "2026.11.30.1"
 license: MIT
 description: "Scan Claude Code configuration and generate equivalent AGENTS.md"
 repository: "https://github.com/mesgme/migrate-claude-to-codex"
@@ -11,3 +11,7 @@ additionalFiles:
   - LICENSE
 models:
   - extensions/models/migrate.ts
+labels:
+  - puddlerouter-recipe
+workflows:
+  - workflows/workflow-4f8c4ffc-c0b6-4758-998e-5009e47c2229.yaml
