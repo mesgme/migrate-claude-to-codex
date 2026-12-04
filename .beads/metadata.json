@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "migrate_claude_to_codex",
+  "project_id": "e05ce484-820a-42b1-bb9e-6d926319a6de"
+}
